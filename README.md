@@ -1,12 +1,14 @@
 # DoomLearning – Japanisch lernen beim Doomscrollen
 
-Du wischst durch japanische YouTube Shorts. Über jedem Video liegt eine Vokabelkarte
-(Wort, Lesung, Romaji, Übersetzung, Beispielsatz zum Anhören). Alle paar Videos kommt ein
-Mini-Quiz. Was du kannst, kommt seltener wieder (Lernkartei mit Wiederholungs-Abständen).
+Du wischst durch japanische YouTube Shorts mit Live-Untertiteln: Japanisch mit Furigana,
+Romaji und deutscher Übersetzung. Die Vokabelkarte zeigt ein Wort, das **im Video gesagt wird**,
+passend zu deinem Level (Anfänger, Mittelstufe, Fortgeschritten), mit dem Satz aus dem Video und einem
+Knopf, der genau diese Stelle noch einmal abspielt. Alle paar Videos kommt ein Mini-Quiz. Was du kannst,
+kommt seltener wieder (Lernkartei mit Wiederholungs-Abständen).
 
-- 321 Karten in 11 Themen: Hiragana, Katakana, Shorts-Japanisch (Slang aus Videos),
-  Alltagssätze, Essen, Tiere & Natur, Menschen, Orte, Zeit & Zahlen, Verben, Adjektive
-- Video-Titel lassen sich per Knopf ins Deutsche übersetzen
+- Untertitel und Vokabeln kommen aus den Transkripten der Shorts, vorbereitet von deinem PC (Abschnitt 4)
+- Unterstrichene Wörter im Untertitel antippen: Das Wort wird zur Karte
+- Dazu 321 Grundlagen-Karten in 11 Themen (Hiragana, Katakana, Alltagssätze …) für Videos ohne Untertitel
 - Vorlesen mit der japanischen Stimme deines Handys
 - Fortschritt, Serie (Tage am Stück) und knifflige Karten
 - Läuft als App auf Android (Web-App, installierbar über Chrome)
@@ -40,10 +42,11 @@ Ohne `config.js` läuft die App genauso. Dann trägst du den Schlüssel einmal i
 Bonus: In der YouTube-App bei einem Short **Teilen → DoomLearning** tippen. Der Short wird
 dann gespeichert und als Nächstes abgespielt.
 
-## 3. YouTube-Schlüssel (für den endlosen Feed)
+## 3. YouTube-Schlüssel
 
-Ohne Schlüssel gibt es nur Vokabelkarten oder deine eigenen Shorts-Links.
-Mit Schlüssel sucht die App selbst japanische Shorts zu deinen Themen.
+Den Schlüssel braucht vor allem der PC-Generator (Abschnitt 4), er liest ihn aus `config.js`.
+**Auf dem Handy ist er optional:** Dort kommen die Shorts mit Untertiteln aus dem Repo. Mit eigenem
+Schlüssel sucht die App zusätzlich selbst Shorts, dann aber ohne Untertitel.
 
 1. <https://console.cloud.google.com/apis/library/youtube.googleapis.com> öffnen und anmelden.
 2. Oben ein neues Projekt anlegen (Name egal).
@@ -58,6 +61,41 @@ Empfohlen: Den Schlüssel unter „Bearbeiten“ einschränken auf
 
 Das kostenlose Tageskontingent reicht für rund 100 Nachlade-Runden, also mehrere Tausend Shorts am Tag.
 
+## 4. Shorts mit Untertiteln vorbereiten (auf dem PC)
+
+Eine Web-App auf dem Handy kommt nicht an die Transkripte der Videos. Darum bereitet dein PC sie vor:
+**`Shorts_vorbereiten.bat` doppelklicken.** Das Programm (`generator/feed.py`)
+
+1. sucht neue japanische Shorts zu allen Themen (YouTube-Schlüssel aus `config.js`),
+2. holt das japanische Transkript; Videos ohne Transkript werden übersprungen,
+3. zerlegt die Sätze mit MeCab (UniDic) in Wörter mit Lesung und Romaji,
+4. schlägt die Wörter im Wörterbuch JMdict nach,
+5. lässt das lokale KI-Modell **Qwen3.5 9B** in Ollama die Sätze übersetzen, die passende Bedeutung wählen
+   und das Level einschätzen,
+6. lädt den Ordner `feed/` zu GitHub hoch. Etwa eine Minute später hat die App die neuen Shorts.
+
+Voraussetzungen: Python, [Ollama](https://ollama.com) mit `ollama pull qwen3.5:9b` und git mit
+Schreibzugriff auf das Repo. Beim ersten Start richtet die bat-Datei MeCab ein und lädt JMdict (ca. 70 MB).
+
+Dauer: etwa 30 Sekunden pro Short auf einer RTX 4060, also rund 20 Minuten für 40 Shorts.
+Der YouTube-Schlüssel wird dabei mit höchstens 12 Suchanfragen belastet (1.200 von 10.000 Einheiten am Tag).
+
+Optionen (an die bat-Datei anhängen):
+
+| Option | Bedeutung |
+|---|---|
+| `--neu 80` | so viele neue Shorts (Standard 40) |
+| `--themen food,animals` | nur diese Themen (`funny, animals, food, japan, street, anime, games, facts, music, sport, learn, life`) |
+| `--modell qwen3:8b` | anderes Ollama-Modell |
+
+**Täglich automatisch:** Windows-Aufgabenplanung → „Einfache Aufgabe erstellen“ → täglich →
+„Programm starten“: `D:\DoomLearning\Shorts_vorbereiten.bat`, Argumente `--neu 40`.
+Der PC muss zu der Zeit an sein.
+
+Gut zu wissen: Die automatischen Transkripte von YouTube sind nicht fehlerfrei, und das lokale Modell
+übersetzt Dialekt (z. B. Kansai-ben) oder Slang manchmal daneben. Die Wortbedeutungen stammen aus JMdict
+und sind deshalb meist zuverlässiger als die Satz-Übersetzungen.
+
 ## Am PC testen
 
 ```powershell
@@ -71,6 +109,8 @@ Dann <http://localhost:8642> im Browser öffnen. Mit Pfeil hoch/runter wischst d
 - Manche Videos erlauben kein Einbetten. Die App überspringt sie automatisch.
 - Fortschritt und Einstellungen liegen nur im Browser deines Handys. Wenn du die
   Website-Daten von Chrome löschst, ist der Fortschritt weg.
-- Für die Titel-Übersetzung schickt die App nur den Videotitel an den kostenlosen Dienst MyMemory.
+- Für die Titel-Übersetzung (nur bei Shorts ohne vorbereitete Daten) schickt die App den Videotitel an den kostenlosen Dienst MyMemory.
+- Wörterbuch: [JMdict](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project) der
+  Electronic Dictionary Research and Development Group, Lizenz CC BY-SA 4.0. Wortzerlegung: MeCab mit UniDic.
 - Eigene Vokabeln ergänzen: in `vocab.js` eine Zeile im Format
   `Wort|Lesung|Romaji|Deutsch|Beispielsatz|Beispiel-Romaji|Beispiel-Deutsch` hinzufügen.

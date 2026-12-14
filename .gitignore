@@ -1,2 +1,5 @@
 config.js
 .claude/
+.venv/
+generator/daten/
+__pycache__/

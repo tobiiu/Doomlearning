@@ -1,5 +1,5 @@
 /* Offline-Start: eigene Dateien zuerst aus dem Netz, sonst aus dem Cache */
-const C = 'doomlearning-v1';
+const C = 'doomlearning-v2';
 const ASSETS = ['./', './index.html', './style.css', './app.js', './vocab.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(ASSETS))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
