@@ -7,7 +7,8 @@ Knopf, der genau diese Stelle noch einmal abspielt. Alle paar Videos kommt ein M
 kommt seltener wieder (Lernkartei mit Wiederholungs-Abständen).
 
 - Untertitel und Vokabeln kommen aus den Transkripten der Shorts, vorbereitet von deinem PC (Abschnitt 4)
-- Unterstrichene Wörter im Untertitel antippen: Das Wort wird zur Karte
+- Jedes Wort im Untertitel antippen: Es wird zur Karte, mit Lesung, Bedeutung und JLPT-Stufe (N5 bis N1).
+  Rot unterstrichen sind die ausgewählten Lernwörter, deren Bedeutung zum Satz passt.
 - Dazu 321 Grundlagen-Karten in 11 Themen (Hiragana, Katakana, Alltagssätze …) für Videos ohne Untertitel
 - Vorlesen mit der japanischen Stimme deines Handys
 - Fortschritt, Serie (Tage am Stück) und knifflige Karten
@@ -69,13 +70,16 @@ Eine Web-App auf dem Handy kommt nicht an die Transkripte der Videos. Darum bere
 1. sucht neue japanische Shorts zu allen Themen (YouTube-Schlüssel aus `config.js`),
 2. holt das japanische Transkript; Videos ohne Transkript werden übersprungen,
 3. zerlegt die Sätze mit MeCab (UniDic) in Wörter mit Lesung und Romaji,
-4. schlägt die Wörter im Wörterbuch JMdict nach,
+4. schlägt jedes Wort im Wörterbuch JMdict nach und ordnet es einer JLPT-Stufe zu,
 5. lässt das lokale KI-Modell **Qwen3.5 9B** in Ollama die Sätze übersetzen, die passende Bedeutung wählen
-   und das Level einschätzen,
+   und das Level von Wörtern ohne JLPT-Stufe einschätzen. Für jedes Wort macht es außerdem einmal eine kurze
+   deutsche Grundbedeutung (gespeichert in `generator/daten/kurz_de.json`), weil die deutschen JMdict-Einträge
+   oft mit seltenen Bedeutungen anfangen. Passt eine Bedeutung des Modells nur zu einem anderen Wort im Video,
+   nimmt der Generator die aus dem Wörterbuch,
 6. lädt den Ordner `feed/` zu GitHub hoch. Etwa eine Minute später hat die App die neuen Shorts.
 
 Voraussetzungen: Python, [Ollama](https://ollama.com) mit `ollama pull qwen3.5:9b` und git mit
-Schreibzugriff auf das Repo. Beim ersten Start richtet die bat-Datei MeCab ein und lädt JMdict (ca. 70 MB).
+Schreibzugriff auf das Repo. Beim ersten Start richtet die bat-Datei MeCab ein und lädt JMdict und die JLPT-Listen (ca. 70 MB).
 
 Dauer: etwa 30 Sekunden pro Short auf einer RTX 4060, also rund 20 Minuten für 40 Shorts.
 Der YouTube-Schlüssel wird dabei mit höchstens 12 Suchanfragen belastet (1.200 von 10.000 Einheiten am Tag).
@@ -87,6 +91,7 @@ Optionen (an die bat-Datei anhängen):
 | `--neu 80` | so viele neue Shorts (Standard 40) |
 | `--themen food,animals` | nur diese Themen (`funny, animals, food, japan, street, anime, games, facts, music, sport, learn, life`) |
 | `--modell qwen3:8b` | anderes Ollama-Modell |
+| `--auffrischen` | vorhandene Shorts neu zerlegen (Wörterbuch, JLPT), ohne YouTube und ohne KI |
 
 **Täglich automatisch:** Windows-Aufgabenplanung → „Einfache Aufgabe erstellen“ → täglich →
 „Programm starten“: `D:\DoomLearning\Shorts_vorbereiten.bat`, Argumente `--neu 40`.
@@ -112,5 +117,8 @@ Dann <http://localhost:8642> im Browser öffnen. Mit Pfeil hoch/runter wischst d
 - Für die Titel-Übersetzung (nur bei Shorts ohne vorbereitete Daten) schickt die App den Videotitel an den kostenlosen Dienst MyMemory.
 - Wörterbuch: [JMdict](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project) der
   Electronic Dictionary Research and Development Group, Lizenz CC BY-SA 4.0. Wortzerlegung: MeCab mit UniDic.
+- JLPT-Stufen: Listen von [Jonathan Waller](http://www.tanos.co.uk/jlpt/) (CC BY), den JMdict-Einträgen zugeordnet von
+  [yomitan-jlpt-vocab](https://github.com/stephenmk/yomitan-jlpt-vocab) (CC BY-SA 4.0). Offizielle JLPT-Listen gibt es nicht,
+  die Stufen sind eine Schätzung.
 - Eigene Vokabeln ergänzen: in `vocab.js` eine Zeile im Format
   `Wort|Lesung|Romaji|Deutsch|Beispielsatz|Beispiel-Romaji|Beispiel-Deutsch` hinzufügen.

@@ -12,6 +12,11 @@ if not exist "generator\daten\JMdict.gz" (
   echo Lade das Woerterbuch JMdict ^(22 MB^) ...
   curl -L -o "generator\daten\JMdict.gz" http://ftp.edrdg.org/pub/Nihongo/JMdict.gz || goto fehler
 )
+if not exist "generator\daten\jlpt\n5.csv" (
+  echo Lade die JLPT-Wortlisten ...
+  if not exist "generator\daten\jlpt" mkdir "generator\daten\jlpt"
+  for %%n in (1 2 3 4 5) do curl -sfL -o "generator\daten\jlpt\n%%n.csv" https://raw.githubusercontent.com/stephenmk/yomitan-jlpt-vocab/HEAD/original_data/n%%n.csv || goto fehler
+)
 ".venv\Scripts\python.exe" -X utf8 generator\feed.py --hochladen %*
 if "%~1"=="" pause
 exit /b

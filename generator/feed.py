@@ -124,13 +124,48 @@ class Woerterbuch:
         with gzip.open(pfad, 'rt', encoding='utf-8') as f:
             d = json.load(f)
         self.e, self.i = d['e'], d['i']
+        if len(self.e[0]) < 6:
+            sys.exit('Wörterbuch ist veraltet: generator/daten/jmdict.json.gz löschen, es wird neu gebaut.')
+        # JLPT-Listen (Jonathan Waller, CC BY; JMdict-Zuordnung: yomitan-jlpt-vocab, CC BY-SA 4.0)
+        self.jlpt = {}
+        for n in (1, 2, 3, 4, 5):
+            liste = DATEN / 'jlpt' / f'n{n}.csv'
+            if liste.exists():
+                for zeile in liste.read_text(encoding='utf-8').splitlines()[1:]:
+                    seq = zeile.split(',', 1)[0]
+                    if seq.isdigit():
+                        self.jlpt[int(seq)] = max(self.jlpt.get(int(seq), 0), n)   # leichteste Stufe gewinnt
+        if not self.jlpt:
+            log('Hinweis: keine JLPT-Listen in generator/daten/jlpt – Level nur geschätzt.')
 
-    def suche(self, *keys, lesung=''):
-        for k in keys:
-            ids = self.i.get(k) if k else None
-            if ids:
-                best = min(ids, key=lambda n: (lesung not in self.e[n][1], not self.e[n][3], self.e[n][2]))
-                return best, self.e[best]
+        self.kurz = lade_json(KURZ, {})
+
+    def kurz_speichern(self):
+        KURZ.write_text(json.dumps(self.kurz, ensure_ascii=False, indent=0, sort_keys=True), encoding='utf-8')
+
+    def jl(self, e):
+        return self.jlpt.get(e[5], 0)
+
+    def suche(self, orth, lemma, lesung):
+        """Eintrag zu einem Wort finden. Zuerst über die Grundform mit Kanji (MeCab-Lemma: なん -> 何,
+        とこ -> 所), dann über die Schreibung im Video, zuletzt über die Lesung. Bei mehreren Treffern:
+        passende Lesung, JLPT-Wort (leichteres zuerst), mit deutscher Bedeutung, häufiger."""
+        def best(ids, lesung_pflicht):
+            ids = [n for n in ids if lesung in self.e[n][1]] if lesung_pflicht else ids
+            if not ids:
+                return None
+            return min(ids, key=lambda n: (lesung not in self.e[n][1], -self.jlpt.get(self.e[n][5], 0),
+                                           not self.e[n][3], self.e[n][2]))
+        erst = (orth, lemma) if orth and KANJI.search(orth) else (lemma, orth)
+        # Katakana (Lehnwort) nicht über die Lesung suchen: ジョク ist nicht 辱 (じょく)
+        katakana = bool(orth and re.fullmatch('[ァ-ヺー・]+', orth))
+        stufen = [(erst, True)] + ([] if katakana else [((lesung,), True)]) + [(erst, False)]
+        for keys, pflicht in stufen:
+            for k in keys:
+                if k and k != '*' and self.i.get(k):
+                    n = best(self.i[k], pflicht)
+                    if n is not None:
+                        return n, self.e[n]
         return None, None
 
 
@@ -138,9 +173,36 @@ def level(rang):
     return 'A' if rang <= 6 else 'B' if rang <= 20 else 'C'
 
 
+def jlpt_level(n):
+    """N5/N4 = Anfänger, N3/N2 = Mittelstufe, N1 = Fortgeschritten."""
+    return {5: 'A', 4: 'A', 3: 'B', 2: 'B', 1: 'C'}.get(n)
+
+
+def knapp(glossen):
+    """Kurze Bedeutungen zuerst; Filmtitel und lange Erklärungen nur, wenn es nichts anderes gibt."""
+    return [g for g in glossen if len(g) <= 35 and not re.search(r'[0-9]{4}|Film', g)] or glossen
+
+
+def kurz_de(e):
+    if e[3]:
+        t = '; '.join(list(dict.fromkeys(knapp(e[3])))[:3])
+    else:
+        t = '; '.join(list(dict.fromkeys(knapp(e[4])))[:2]) + ' (engl.)'
+    return t if len(t) <= 70 else t[:68].rsplit(';', 1)[0] + ' …'
+
+
 STOP = {'する', '為る', 'いる', '居る', 'ある', '有る', 'なる', '成る', 'こと', '事', 'もの', '物', 'とこ', '所',
         'ところ', 'よう', '様', 'の', 'ん', 'そう', 'わけ', '訳', 'はず', 'ため', '為', 'これ', 'それ', 'あれ',
         'ここ', 'そこ', 'あそこ', 'どれ', 'ない', '無い', 'いう', 'おく', 'しまう', 'くれる', 'もらう', 'あげる', 'うん', 'ええ', 'えー', 'あー', 'はい', 'おー', 'まあ', 'ちゃん', 'さん'}
+
+
+def ist_nachschlagbar(f, vorher):
+    """Wörter, die man in der App antippen kann (keine Partikeln, Endungen, Zahlen)."""
+    if f.pos1 == '名詞':
+        return f.pos2 != '数詞'
+    if f.pos1 == '動詞' and f.pos2 == '非自立可能' and vorher in ('て', 'で'):
+        return False   # 〜ている, 〜てみる: Grammatik, kein eigenes Wort
+    return f.pos1 in ('動詞', '形容詞', '形状詞', '副詞', '連体詞', '感動詞', '代名詞', '接続詞')
 
 
 def ist_inhaltswort(f, vorher):
@@ -326,46 +388,107 @@ def ollama_bereit(modell):
     sys.exit('Ollama ist nicht erreichbar.')
 
 
-def frag_modell(modell, titel, zeilen, woerter, temperatur=0.2):
-    text = (f'Titel: {titel}\n\nSätze:\n' + '\n'.join(f'{i}: {z["ja"]}' for i, z in enumerate(zeilen)) +
-            '\n\nWörter:\n' + '\n'.join(f'{i}: {w["w"]} ({w["r"]}) – Wörterbuch: {"; ".join(w["_de"][:4]) or "; ".join(w["_en"][:3])}'
-                                       for i, w in enumerate(woerter)))
-    body = {'model': modell, 'stream': False, 'think': False, 'format': SCHEMA, 'keep_alive': '15m',
-            'options': {'temperature': temperatur, 'num_ctx': 8192, 'num_predict': 4096},
-            'messages': [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': text}]}
+def ollama_json(modell, system, text, schema, temperatur=0.2, laenge=4096):
+    body = {'model': modell, 'stream': False, 'think': False, 'format': schema, 'keep_alive': '15m',
+            'options': {'temperature': temperatur, 'num_ctx': 8192, 'num_predict': laenge},
+            'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': text}]}
     req = urllib.request.Request(OLLAMA + '/api/chat', json.dumps(body).encode(), {'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=900) as r:
         return json.loads(json.load(r)['message']['content'])
 
 
-# ---------- ein Video verarbeiten ----------
-def verarbeite(meta, snips, tagger, wb, modell):
-    zeilen = zeilen_aus(snips)
-    ja_zeichen = sum(len(JA.findall(z['ja'])) for z in zeilen)
-    if len(zeilen) < 2 or ja_zeichen < 20:
-        return None, 'zu wenig japanischer Text'
+def frag_modell(modell, titel, zeilen, woerter, temperatur=0.2):
+    text = (f'Titel: {titel}\n\nSätze:\n' + '\n'.join(f'{i}: {z["ja"]}' for i, z in enumerate(zeilen)) +
+            '\n\nWörter:\n' + '\n'.join(f'{i}: {w["w"]} ({w["r"]}) – Wörterbuch: {"; ".join(w["_de"][:4]) or "; ".join(w["_en"][:3])}'
+                                       for i, w in enumerate(woerter)))
+    return ollama_json(modell, SYSTEM, text, SCHEMA, temperatur)
 
-    woerter, nach_eintrag = [], {}
+
+KURZ = DATEN / 'kurz_de.json'
+KURZ_SYSTEM = (
+    'You write a German mini-dictionary for learners of Japanese. For each numbered word you get its reading, '
+    'its English dictionary meanings (the first one is the most common) and German dictionary entries '
+    '(unordered, often starting with rare senses). Return for each word "de": its most common basic meaning in '
+    'German, 1-3 words, optionally a second common meaning after "; " (at most 40 characters in total). '
+    'Follow the first English meaning. Verbs as German infinitive. No explanations, no Japanese.'
+)
+KURZ_SCHEMA = {'type': 'object', 'properties': {'woerter': {'type': 'array', 'items': {'type': 'object', 'properties': {
+    'nr': {'type': 'integer'}, 'de': {'type': 'string'}}, 'required': ['nr', 'de']}}}, 'required': ['woerter']}
+
+
+def kurzbedeutungen(wl, info, modell, cache):
+    """Kurze deutsche Grundbedeutung je Wort. Die deutschen JMdict-Einträge sind oft ungünstig sortiert
+    (会う beginnt mit 'geraten in …'), die englische Hauptbedeutung ist verlässlich: das lokale Modell macht
+    daraus einmal pro Wort eine kurze deutsche Bedeutung, danach kommt sie aus dem Zwischenspeicher."""
+    fehlt = [d for d in range(len(wl)) if str(info[d]['seq']) not in cache]
+    if fehlt and modell:
+        text = '\n'.join(f'{i}: {wl[d][0]} ({wl[d][1]}) – englisch: {"; ".join(info[d]["en"]) or "-"} – '
+                         f'deutsch: {"; ".join(info[d]["de"]) or "-"}' for i, d in enumerate(fehlt))
+        try:
+            res = ollama_json(modell, KURZ_SYSTEM, text, KURZ_SCHEMA, 0.1, 2048)
+            for a in res.get('woerter') or []:
+                n, de = a.get('nr'), (a.get('de') or '').strip().strip(';').strip()
+                if isinstance(n, int) and 0 <= n < len(fehlt) and de and len(de) <= 60 and not JA.search(de):
+                    cache[str(info[fehlt[n]]['seq'])] = de
+        except Exception as e:
+            log(f'    Kurzbedeutungen: Modell-Fehler {e}')
+    for d in range(len(wl)):
+        if str(info[d]['seq']) in cache:
+            wl[d][3] = cache[str(info[d]['seq'])]
+
+
+def modell_erreichbar(modell):
+    try:
+        with urllib.request.urlopen(OLLAMA + '/api/tags', timeout=5) as r:
+            return modell in [m['name'] for m in json.load(r)['models']]
+    except Exception:
+        return False
+
+
+# ---------- ein Video verarbeiten ----------
+def analysiere(zeilen, tagger, wb):
+    """Zeilen in Wörter zerlegen. Jede Zeile bekommt Tokens [markup] | [markup, d],
+    d = Index in der Wortliste wl ([wort, lesung, romaji, deutsch, jlpt]) des Videos.
+    Rückgabe: wl und Lernwort-Kandidaten (Inhaltswörter ohne Stoppwörter)."""
+    wl, info, nach_eintrag, kandidaten = [], [], {}, {}
+
+    def merke(nr, e, basis, r):
+        if nr not in nach_eintrag:
+            nach_eintrag[nr] = len(wl)
+            wl.append([basis, r, romaji(r), kurz_de(e), wb.jl(e), level(e[2])])
+            info.append({'seq': e[5], 'de': e[3], 'en': e[4]})
+        return nach_eintrag[nr]
+
     for zi, z in enumerate(zeilen):
         toks, ro, vor, vorher = [], [], '', ''
-        for w in tagger(z['ja']):
+        ws, mit_naechstem = tagger(z['ja']), None
+        for i, w in enumerate(ws):
             f = w.feature
             lesung = hira(f.kana) if f.kana and f.kana != '*' else ''
-            vi = None
-            if ist_inhaltswort(f, vorher) and f.orthBase not in STOP and f.lemma not in STOP and lesung:
-                lemma = (f.lemma or '').split('-')[0]
-                nr, e = wb.suche(f.orthBase, lemma, hira(f.kanaBase), lesung=hira(f.kanaBase))
-                if e is not None and (e[3] or e[4]):
-                    if nr not in nach_eintrag:
-                        nach_eintrag[nr] = len(woerter)
+            d = None
+            if mit_naechstem is not None:            # Endung eines zusammengesetzten Worts (奥|さん)
+                d, mit_naechstem = mit_naechstem, None
+            elif lesung and ist_nachschlagbar(f, vorher):
+                # Wort + Endung als eigenes Wörterbuch-Wort? 奥さん = Ehefrau (nicht 奥 = Inneres), 具体的, 皆さん
+                nf = ws[i + 1] if i + 1 < len(ws) and ws[i + 1].feature.pos1 == '接尾辞' else None
+                if nf is not None and wb.i.get(w.surface + nf.surface):
+                    wort = w.surface + nf.surface
+                    nk = hira(nf.feature.kana) if nf.feature.kana and nf.feature.kana != '*' else ''
+                    nr, e = wb.suche(wort, wort, lesung + nk)
+                    if e is not None and (e[3] or e[4]):
+                        d = mit_naechstem = merke(nr, e, wort, e[1][0] if e[1] else lesung + nk)
+                if d is None:
+                    lemma = (f.lemma or '').split('-')[0]
+                    nr, e = wb.suche(f.orthBase, lemma, hira(f.kanaBase))
+                    if e is not None and (e[3] or e[4]):
                         basis = f.orthBase if f.orthBase and f.orthBase != '*' else w.surface
                         # Kanji-Wort: Standardlesung aus JMdict (言う -> いう, auch wenn ゆう gesprochen)
-                        r = e[1][0] if basis in e[0] and e[1] else hira(f.kanaBase)
-                        woerter.append({'w': basis, 'r': r, 'ro': romaji(r), 'lv': level(e[2]),
-                                        'rang': e[2], 'l': zi, 'n': 0, '_de': e[3], '_en': e[4]})
-                    vi = nach_eintrag[nr]
-                    woerter[vi]['n'] += 1
-            toks.append([ruby(w.surface, lesung)] + ([vi] if vi is not None else []))
+                        d = merke(nr, e, basis, e[1][0] if basis in e[0] and e[1] else hira(f.kanaBase))
+                        if ist_inhaltswort(f, vorher) and f.orthBase not in STOP and f.lemma not in STOP:
+                            k = kandidaten.setdefault(d, {'d': d, 'rang': e[2], 'l': zi, 'n': 0,
+                                                          '_de': e[3], '_en': e[4]})
+                            k['n'] += 1
+            toks.append([ruby(w.surface, lesung)] + ([d] if d is not None else []))
             # Romaji: Endungen ans vorige Wort hängen, Partikel は/へ/を wie gesprochen
             kana = lesung or w.surface
             anhaengen = ro and (f.pos1 in ('接尾辞', '補助記号') or (f.pos1 == '助動詞' and vor in ('動詞', '形容詞', '助動詞'))
@@ -379,13 +502,75 @@ def verarbeite(meta, snips, tagger, wb, modell):
             vor, vorher = f.pos1, w.surface
         z['t'] = toks
         z['ro'] = ' '.join(fest or romaji(k) for k, fest in ro).replace(' 。', '。').replace(' 、', '、')
+    return wl, info, list(kandidaten.values())
 
-    if len(woerter) < 3:
+
+def wortgrenzen(zeilen, tagger):
+    """Zeilen, die mitten im Wort enden (…見て急|いで家に…), reparieren:
+    das Bruchstück wandert an den Anfang der nächsten Zeile."""
+    for a, b in zip(zeilen, zeilen[1:]):
+        if not a['ja'] or not b['ja'] or a['ja'][-1] in '。！？!?、 　':
+            continue
+        pos, grenze = 0, len(a['ja'])
+        for w in tagger(a['ja'] + b['ja']):
+            pos += len(w.white_space)
+            anfang, pos = pos, pos + len(w.surface)
+            if anfang < grenze < pos and 0 < anfang and grenze - anfang <= 6:
+                b['ja'] = a['ja'][anfang:] + b['ja']
+                a['ja'] = a['ja'][:anfang].rstrip()
+            if pos >= grenze:
+                break
+
+
+FUELL = {'sich', 'etw', 'jmd', 'jmdm', 'jmdn', 'jmds', 'sein', 'werden', 'haben', 'ein', 'eine', 'einer', 'einem',
+         'einen', 'der', 'die', 'das', 'den', 'dem', 'des', 'und', 'oder', 'nicht', 'engl', 'mit', 'von', 'für',
+         'auf', 'aus', 'bei', 'nach', 'über', 'unter', 'etwas', 'jemand', 'sehr'}
+
+
+def stichwoerter(t):
+    return {w[:5] for w in re.findall(r'[a-zäöüß]{3,}', t.lower()) if w not in FUELL}
+
+
+def pruefe_bedeutungen(vocab, wl, info):
+    """Das Modell verrutscht manchmal bei der Nummerierung (公園 = 'erwärmen', weil 温める daneben stand).
+    Eine Bedeutung, die nicht zum eigenen Wort, aber zu einem anderen Wort des Videos passt, wird durch die
+    Wörterbuch-Bedeutung ersetzt. Sind es mehrere, ist die ganze Zuordnung unsicher: dann alle ohne Treffer."""
+    def eigen(v):
+        return stichwoerter(v['de']) & stichwoerter('; '.join(info[v['d']]['de']) + '; ' + wl[v['d']][3])
+    def fremd(v):
+        return any(stichwoerter(v['de']) & stichwoerter(e[3]) for d, e in enumerate(wl) if d != v['d'])
+    pruefbar = [v for v in vocab if info[v['d']]['de']]   # ohne deutsche Wörterbuch-Bedeutung nicht prüfbar
+    verrutscht = [v for v in pruefbar if not eigen(v) and fremd(v)]
+    ersetzen = verrutscht if len(verrutscht) < 2 else [v for v in pruefbar if not eigen(v)]
+    for v in ersetzen:
+        v['de'] = wl[v['d']][3]
+        v.pop('h', None)
+    return len(ersetzen)
+
+
+def markiere_vokabeln(zeilen, vocab):
+    """Tokens der Lernwörter bekommen den Vokabel-Index als drittes Element."""
+    nach_d = {v['d']: i for i, v in enumerate(vocab) if 'd' in v}
+    for z in zeilen:
+        z['t'] = [[t[0], t[1], nach_d[t[1]]] if len(t) > 1 and t[1] in nach_d else t[:2] for t in z['t']]
+
+
+def verarbeite(meta, snips, tagger, wb, modell):
+    zeilen = zeilen_aus(snips)
+    ja_zeichen = sum(len(JA.findall(z['ja'])) for z in zeilen)
+    if len(zeilen) < 2 or ja_zeichen < 20:
+        return None, 'zu wenig japanischer Text'
+
+    wortgrenzen(zeilen, tagger)
+    wl, info, kandidaten = analysiere(zeilen, tagger, wb)
+    if len(kandidaten) < 3:
         return None, 'zu wenige Lernwörter'
+    kurzbedeutungen(wl, info, modell, wb.kurz)
 
-    # Auswahl fürs Modell: alle Wörter, aber höchstens 18 (häufigste zuerst)
-    wahl = sorted(range(len(woerter)), key=lambda i: (woerter[i]['rang'], -woerter[i]['n']))[:18]
-    gefragt = [woerter[i] for i in wahl]
+    # Auswahl fürs Modell: höchstens 18 Wörter, häufigste zuerst
+    gefragt = sorted(kandidaten, key=lambda k: (k['rang'], -k['n']))[:18]
+    for k in gefragt:
+        k['w'], k['r'] = wl[k['d']][0], wl[k['d']][1]
     res, de = None, {}
     for temp in (0.2, 0.5):
         try:
@@ -407,23 +592,81 @@ def verarbeite(meta, snips, tagger, wb, modell):
     for a in res.get('woerter') or []:
         n = a.get('nr')
         if isinstance(n, int) and 0 <= n < len(gefragt) and a.get('ok') and a.get('bedeutung', '').strip():
-            behalten[wahl[n]] = a
-    vocab, neu_index = [], {}
-    for alt in sorted(behalten, key=lambda i: woerter[i]['l']):
-        w, a = woerter[alt], behalten[alt]
-        neu_index[alt] = len(vocab)
-        lv = a.get('stufe') if a.get('stufe') in ('A', 'B', 'C') else w['lv']
-        v = {'w': w['w'], 'r': w['r'], 'ro': w['ro'], 'de': a['bedeutung'].strip(), 'lv': lv, 'l': w['l']}
+            behalten[n] = a
+    vocab = []
+    for n in sorted(behalten, key=lambda n: gefragt[n]['l']):
+        k, a = gefragt[n], behalten[n]
+        w, r, ro, _, jl = wl[k['d']]
+        lv = jlpt_level(jl) or (a.get('stufe') if a.get('stufe') in ('A', 'B', 'C') else level(k['rang']))
+        v = {'w': w, 'r': r, 'ro': ro, 'de': a['bedeutung'].strip(), 'lv': lv, 'jl': jl, 'l': k['l'], 'd': k['d']}
         if a.get('hinweis', '').strip():
             v['h'] = a['hinweis'].strip()
         vocab.append(v)
     if len(vocab) < 3:
         return None, 'zu wenige brauchbare Wörter'
+    if n := pruefe_bedeutungen(vocab, wl, info):
+        log(f'    {n} Wortbedeutung(en) passten nicht, Wörterbuch-Bedeutung genommen')
+    markiere_vokabeln(zeilen, vocab)
     for z in zeilen:
-        z['t'] = [[t[0], neu_index[t[1]]] if len(t) > 1 and t[1] in neu_index else [t[0]] for t in z['t']]
         del z['ja']
-    daten = dict(meta, tde=(res.get('titel') or '').strip(), lines=zeilen, vocab=vocab)
+    daten = dict(meta, tde=(res.get('titel') or '').strip(), lines=zeilen, vocab=vocab, wl=wl)
     return daten, None
+
+
+MARKUP = re.compile(r'\{([^|}]+)\|[^}]+\}')
+
+
+def auffrischen(tagger, wb, modell=None):
+    """Vorhandene Videos neu zerlegen (Wortliste, JLPT, Kurzbedeutungen) – ohne YouTube.
+    Satz-Übersetzungen und Wortbedeutungen im Zusammenhang bleiben erhalten."""
+    index = lade_json(FEED / 'index.json', {'v': []})
+    lv_von = {}
+    for datei in sorted(VDIR.glob('*.json')):
+        d = json.loads(datei.read_text(encoding='utf-8'))
+        # wo stand jedes Lernwort? alt: [markup, k], neu: [markup, d, k]
+        stelle = {}
+        for k, v in enumerate(d['vocab']):
+            for t in d['lines'][v['l']]['t']:
+                if (len(t) == 3 and t[2] == k) or ('wl' not in d and len(t) == 2 and t[1] == k):
+                    stelle[k] = t[0]
+                    break
+        for z in d['lines']:
+            z['ja'] = ''.join(MARKUP.sub(r'\1', t[0]) for t in z['t'])
+        wortgrenzen(d['lines'], tagger)
+        wl, info, _ = analysiere(d['lines'], tagger, wb)
+        kurzbedeutungen(wl, info, modell, wb.kurz)
+        vocab, belegt = [], set()
+        for k, v in enumerate(d['vocab']):
+            treffer = [i for i, e in enumerate(wl) if e[0] == v['w'] and e[1] == v['r']]
+            for li in (v['l'], v['l'] + 1, v['l'] - 1):   # wortgrenzen() kann Wortteile verschieben
+                if treffer or k not in stelle or not 0 <= li < len(d['lines']):
+                    continue
+                treffer = [t[1] for t in d['lines'][li]['t'] if len(t) > 1 and t[0] == stelle[k]]
+            if not treffer or treffer[0] in belegt:
+                continue
+            dd = treffer[0]
+            if wl[dd][0] != v['w']:   # jetzt Teil eines längeren Worts (政治 -> 政治家): dessen Bedeutung
+                v.update(w=wl[dd][0], r=wl[dd][1], ro=wl[dd][2], de=wl[dd][3])
+                v.pop('h', None)
+            belegt.add(dd)
+            v['d'], v['jl'] = dd, wl[dd][4]
+            v['lv'] = jlpt_level(v['jl']) or v['lv']
+            vocab.append(v)
+        ersetzt = pruefe_bedeutungen(vocab, wl, info)
+        d['vocab'], d['wl'] = vocab, wl
+        markiere_vokabeln(d['lines'], vocab)
+        for z in d['lines']:
+            del z['ja']
+        datei.write_text(json.dumps(d, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+        lv_von[d['id']] = {k: sum(1 for v in vocab if v['lv'] == k) for k in 'ABC'}
+        log(f'  {d["id"]}: {len(wl)} Wörter antippbar, Lernwörter A/B/C: '
+            f'{lv_von[d["id"]]["A"]}/{lv_von[d["id"]]["B"]}/{lv_von[d["id"]]["C"]}'
+            + (f', {ersetzt} Bedeutung(en) aus dem Wörterbuch ersetzt' if ersetzt else ''))
+    for v in index['v']:
+        v['lv'] = lv_von.get(v['id'], v.get('lv'))
+    (FEED / 'index.json').write_text(json.dumps(index, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+    wb.kurz_speichern()
+    log(f'{len(lv_von)} Videos aufgefrischt.')
 
 
 # ---------- Ablauf ----------
@@ -440,7 +683,8 @@ def hochladen(anzahl):
     if not git('diff', '--cached', '--quiet').returncode:
         log('Nichts Neues zum Hochladen.')
         return
-    r = git('commit', '-m', f'Feed: +{anzahl} Shorts ({date.today().isoformat()})')
+    r = git('commit', '-m', f'Feed: +{anzahl} Shorts ({date.today().isoformat()})' if anzahl else
+            f'Feed aufgefrischt ({date.today().isoformat()})')
     if r.returncode:
         log('git commit fehlgeschlagen:', r.stderr.strip())
         return
@@ -457,9 +701,20 @@ def main():
     ap.add_argument('--themen', default=','.join(TOPICS), help='Themen, durch Komma getrennt')
     ap.add_argument('--ids', default='', help='nur diese Video-IDs verarbeiten (zum Testen)')
     ap.add_argument('--hochladen', action='store_true', help='Ergebnis per git zu GitHub hochladen')
+    ap.add_argument('--auffrischen', action='store_true',
+                    help='vorhandene Videos neu zerlegen (Wortliste, JLPT) – ohne YouTube und ohne Modell')
     args = ap.parse_args()
 
     VDIR.mkdir(parents=True, exist_ok=True)
+    if args.auffrischen:
+        log('Lade Wörterbuch …')
+        modell = args.modell if modell_erreichbar(args.modell) else None
+        if not modell:
+            log(f'Hinweis: {args.modell} in Ollama nicht erreichbar – Kurzbedeutungen nur aus dem Wörterbuch.')
+        auffrischen(fugashi.Tagger(), Woerterbuch(), modell)
+        if args.hochladen:
+            hochladen(0)
+        return
     stand = lade_json(STAND, {})
     stand.setdefault('q', {}), stand.setdefault('seiten', {}), stand.setdefault('ohne', [])
     index = lade_json(FEED / 'index.json', {'v': []})
@@ -528,6 +783,7 @@ def main():
         log(f'    {len(daten["lines"])} Sätze, Wörter A/B/C: {lv["A"]}/{lv["B"]}/{lv["C"]}  ({time.time() - t:.0f} s)')
         if neu % 5 == 0:  # Zwischenstand sichern
             (FEED / 'index.json').write_text(json.dumps(index, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+            wb.kurz_speichern()
 
     for alt in index['v'][MAX_VIDEOS:]:
         (VDIR / f'{alt["id"]}.json').unlink(missing_ok=True)
@@ -536,6 +792,7 @@ def main():
     stand['ohne'] = stand['ohne'][-5000:]
     (FEED / 'index.json').write_text(json.dumps(index, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     STAND.write_text(json.dumps(stand, ensure_ascii=False), encoding='utf-8')
+    wb.kurz_speichern()
     log(f'Fertig: {neu} neue Shorts, {len(index["v"])} insgesamt, {suchen} Suchanfragen, {time.time() - t0:.0f} s.')
     if args.hochladen and neu:
         hochladen(neu)

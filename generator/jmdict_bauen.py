@@ -3,7 +3,7 @@
 Aufruf: python generator/jmdict_bauen.py generator/daten/JMdict.gz generator/daten/jmdict.json.gz
 
 Ergebnis:
-  {"e": [[kanji[], lesungen[], rang, deutsch[], englisch[]], ...],
+  {"e": [[kanji[], lesungen[], rang, deutsch[], englisch[], ent_seq], ...],
    "i": {"Schreibung oder Lesung": [eintrag-nr, ...]}}
 rang: 1-48 = Häufigkeitsgruppe nfXX (je 500 Wörter, 1 = am häufigsten),
       20 = als häufig markiert ohne nf-Angabe, 50 = selten markiert, 70 = ohne Angabe.
@@ -45,7 +45,7 @@ def main(quelle, ziel):
                     elif sprache == 'eng' and len(en) < 4 and g.text:
                         en.append(g.text)
             nr = len(eintraege)
-            eintraege.append([kanji, lesung, rang(pri), de, en])
+            eintraege.append([kanji, lesung, rang(pri), de, en, int(el.findtext('ent_seq'))])
             for key in set(kanji + lesung):
                 index.setdefault(key, []).append(nr)
             el.clear()

@@ -64,9 +64,10 @@ for (const d of DECKS) d.cards = d.items.map(raw => {
 
 /* Wörter aus Videos: eigener Stapel, gespeichert sobald einmal gesehen */
 const LV = { A: 'Anfänger', B: 'Mittelstufe', C: 'Fortgeschritten' }, LVN = { A: 0, B: 1, C: 2 };
+const LVJ = { A: 'N5–N4', B: 'N3–N2', C: 'N1' }, JL2LV = { 5: 'A', 4: 'A', 3: 'B', 2: 'B', 1: 'C' };
 const VDECK = { id: 'video', name: 'Aus Videos', kind: 'word', cards: [] };
 const VC = LS.get('vcards', {});
-const VF = ['jp', 'kana', 'ro', 'de', 'ex', 'exM', 'exRo', 'exDe', 'lv', 'h'];
+const VF = ['jp', 'kana', 'ro', 'de', 'ex', 'exM', 'exRo', 'exDe', 'lv', 'jl', 'h'];
 function vCard(id, f) { const c = CARDS[id] || (CARDS[id] = { id, deck: 'video', kind: 'word' }); return Object.assign(c, f); }
 function vKeep(c) {
   VC[c.id] = Object.fromEntries(VF.map(k => [k, c[k] || '']));
@@ -74,12 +75,22 @@ function vKeep(c) {
   if (!VDECK.cards.includes(c)) VDECK.cards.push(c);
 }
 for (const id in VC) VDECK.cards.push(vCard(id, VC[id]));
-function vcardFrom(vd, k) {
-  const v = vd.vocab[k], l = vd.lines[v.l] || { t: [] }, ex = l.t.map(t => t[0]).join('');
-  return vCard('v:' + v.w + '|' + v.r, {
-    jp: v.w, kana: KANJI.test(v.w) ? v.r : '', ro: v.ro, de: v.de, lv: v.lv, h: v.h || '',
-    ex: plainJA(ex), exM: ex, exRo: l.ro || '', exDe: l.de || '', src: vd.id, ls: l.s || 0
-  });
+function lineOf(vd, li) {        // Satz aus dem Video als Beispiel auf der Karte
+  const l = vd.lines[li] || { t: [] }, ex = l.t.map(t => t[0]).join('');
+  return { ex: plainJA(ex), exM: ex, exRo: l.ro || '', exDe: l.de || '', ls: l.s || 0, src: vd.id };
+}
+function vcardFrom(vd, k, li) {   // Lernwort: Bedeutung im Zusammenhang (vom KI-Modell)
+  const v = vd.vocab[k];
+  return vCard('v:' + v.w + '|' + v.r, Object.assign({
+    jp: v.w, kana: KANJI.test(v.w) ? v.r : '', ro: v.ro, de: v.de, lv: v.lv, jl: v.jl || 0, h: v.h || ''
+  }, lineOf(vd, li ?? v.l)));
+}
+function dcardFrom(vd, d, li) {   // beliebiges Wort: Bedeutungen aus dem Wörterbuch
+  const k = vd.vocab.findIndex(v => v.d === d);
+  if (k >= 0) return vcardFrom(vd, k, li);
+  const [w, r, ro, de, jl, lv] = vd.wl[d], id = 'v:' + w + '|' + r;
+  if (CARDS[id] && CARDS[id].de) return vCard(id, lineOf(vd, li));   // schon bekannt: Bedeutung behalten
+  return vCard(id, Object.assign({ jp: w, kana: KANJI.test(w) ? r : '', ro, de, lv: JL2LV[jl] || lv || '', jl: jl || 0, h: '' }, lineOf(vd, li)));
 }
 const deckOf = c => c.deck === 'video' ? VDECK : DECKS.find(d => d.id === c.deck);
 
@@ -418,7 +429,7 @@ function pickVWord(vd, ex) {
   return best < 0 ? 0 : best;
 }
 function setVWord(it, k) {
-  it.ck = k; it.card = vcardFrom(it.vd, k);
+  it.cd = it.vd.vocab[k].d; it.card = vcardFrom(it.vd, k);
   renderCard(it); renderSubs(it);
 }
 function prepare(i) {
@@ -444,7 +455,7 @@ function wordHTML(c) { return c.kana ? `<ruby>${esc(c.jp)}<rt>${esc(c.kana)}</rt
 function renderCard(it) {
   const c = it.card, isKana = c.kind === 'kana', el = it.el.querySelector('.card');
   const fromHere = c.deck === 'video' && it.vd && c.src === it.vd.id;
-  const label = c.deck === 'video' ? `${fromHere ? 'Im Video' : 'Aus Videos'} · ${LV[c.lv] || ''}` : deckOf(c).name;
+  const label = c.deck === 'video' ? `${fromHere ? 'Im Video' : 'Aus Videos'}${c.jl ? ' · JLPT N' + c.jl : c.lv ? ' · ' + LV[c.lv] : ''}` : deckOf(c).name;
   el.innerHTML = `<div class="c-top"><span>${esc(label)}</span>${P[c.id] && it.shown !== 'new' ? '' : '<span class="new">neu</span>'}${fromHere ? `<button class="ic seek" type="button" aria-label="Stelle im Video anhören" title="Stelle im Video anhören">${I.replay}</button>` : ''}<button class="ic speak" type="button" aria-label="Vorlesen">${I.sound}</button></div>
     <div class="w ${isKana ? 'kana' : ''}" lang="ja">${wordHTML(c)}</div>
     ${S.romaji && !isKana ? `<div class="ro">${esc(c.ro)}</div>` : ''}
@@ -532,7 +543,7 @@ function renderSubs(it) {
   if (!l || S.subs === 'off') { el.classList.remove('on'); el.innerHTML = ''; return; }
   const long = l.t.reduce((n, t) => n + plainJA(t[0]).length, 0) > 22;
   el.innerHTML = `<p class="sj${long ? ' long' : ''}" lang="ja">${l.t.map(t => t.length > 1
-      ? `<span class="vw${t[1] === it.ck ? ' cur' : ''}" data-k="${t[1]}" role="button" tabindex="0">${rubyHTML(t[0])}</span>` : rubyHTML(t[0])).join('')}</p>`
+      ? `<span class="${t.length > 2 ? 'vw' : 'dw'}${t[1] === it.cd ? ' cur' : ''}" data-d="${t[1]}" role="button" tabindex="0">${rubyHTML(t[0])}</span>` : rubyHTML(t[0])).join('')}</p>`
     + (S.romaji ? `<p class="sr">${esc(l.ro)}</p>` : '') + (S.subs === 'both' && l.de ? `<p class="sd">${esc(l.de)}</p>` : '');
   el.classList.add('on');
 }
@@ -546,12 +557,15 @@ function tick() {
   if (k === it.li) return;
   it.li = k; renderSubs(it);
   const l = L[k], ce = it.el.querySelector('.card');   // Kartenwort wird gerade gesprochen → kurz aufleuchten
-  if (l && ce && l.t.some(x => x[1] === it.ck)) { ce.classList.remove('hear'); void ce.offsetWidth; ce.classList.add('hear'); }
+  if (l && ce && it.cd != null && l.t.some(x => x[1] === it.cd)) { ce.classList.remove('hear'); void ce.offsetWidth; ce.classList.add('hear'); }
 }
 setInterval(tick, 150);
-function chooseWord(it, k) {
-  if (k === it.ck) { const ce = it.el.querySelector('.card'); openCard(it, !ce.classList.contains('open')); return; }
-  it.rated = null; it.shown = null; setVWord(it, k);
+function chooseWord(it, d) {     // Wort im Untertitel angetippt → wird zur Karte
+  if (d === it.cd) { const ce = it.el.querySelector('.card'); openCard(it, !ce.classList.contains('open')); return; }
+  if (!it.vd.wl || !it.vd.wl[d]) return;
+  it.rated = null; it.shown = null; it.cd = d;
+  it.card = dcardFrom(it.vd, d, it.li);
+  renderCard(it); renderSubs(it);
   startCard(it); openCard(it, true);
 }
 function seekWord(it) {
@@ -578,8 +592,8 @@ new ResizeObserver(() => { if (cur >= 0) feedEl.scrollTop = cur * feedEl.clientH
 feedEl.addEventListener('click', e => {
   const sl = e.target.closest('.slide'); if (!sl) return;
   const it = items[+sl.dataset.i]; if (!it) return;
-  const vw = e.target.closest('.vw');
-  if (vw && it.vd) { chooseWord(it, +vw.dataset.k); return; }
+  const vw = e.target.closest('.vw, .dw');
+  if (vw && it.vd) { chooseWord(it, +vw.dataset.d); return; }
   const b = e.target.closest('button');
   if (b) {
     const cl = b.classList;
@@ -626,8 +640,8 @@ function settingsHTML(first) {
   return `<form class="set" id="setForm">
     <h3>Worauf hast du Lust?</h3><p class="sub">Daraus wird dein Feed – alles japanische Shorts.</p>
     <div class="chips">${TOPICS.map(t => chip('topic', t.id, t.de, S.topics.includes(t.id))).join('')}</div>
-    <h3>Wie gut kannst du schon Japanisch?</h3><p class="sub">Danach wählt die App die Wörter aus dem Video aus.</p>
-    <div class="chips">${Object.entries(LV).map(([k, t]) => `<label class="chip"><input type="radio" name="level" value="${k}" ${S.level === k ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>
+    <h3>Wie gut kannst du schon Japanisch?</h3><p class="sub">Danach wählt die App die Wörter aus dem Video aus (JLPT-Stufen N5 = leicht bis N1 = schwer). Jedes Wort im Untertitel kannst du antippen.</p>
+    <div class="chips">${Object.entries(LV).map(([k, t]) => `<label class="chip"><input type="radio" name="level" value="${k}" ${S.level === k ? 'checked' : ''}><span>${t} · ${LVJ[k]}</span></label>`).join('')}</div>
     <h3>Grundlagen-Karten</h3><p class="sub">Für Videos ohne Untertitel und fürs Mini-Quiz. Zahl = Anzahl Karten.</p>
     <div class="chips">${DECKS.map(d => chip('deck', d.id, `${d.name} · ${d.cards.length}`, S.decks.includes(d.id))).join('')}</div>
     <h3>Mehr Videos (optional)</h3><p class="sub">Die Shorts mit Untertiteln bereitet dein PC vor. Mit eigenem Schlüssel kommen zusätzlich Shorts ohne Untertitel dazu.</p>
@@ -654,7 +668,7 @@ function settingsHTML(first) {
       ${sw('cc', 'Zusätzlich YouTube-Untertitel (falls vorhanden)')}
       ${sel('safe', 'Jugendschutz-Filter', [['moderate', 'normal'], ['strict', 'streng']])}
       <h3>Daten</h3><button type="button" class="btn sec" id="reset">Lernfortschritt zurücksetzen</button>
-      <p class="sub" style="margin:4px 0 0">Wortbedeutungen: JMdict (EDRDG, CC BY-SA 4.0). Übersetzungen der Sätze: lokales KI-Modell, nicht immer fehlerfrei.</p>`}
+      <p class="sub" style="margin:4px 0 0">Wortbedeutungen: JMdict (EDRDG, CC BY-SA 4.0). JLPT-Stufen: Jonathan Waller (CC BY), JMdict-Zuordnung von yomitan-jlpt-vocab. Übersetzungen der Sätze: lokales KI-Modell, nicht immer fehlerfrei.</p>`}
   </form>`;
 }
 function readForm(r) {
@@ -770,7 +784,7 @@ document.addEventListener('click', e => {
   if (t.classList.contains('speak') && t.dataset.id) return speak(CARDS[t.dataset.id]);
 });
 document.addEventListener('keydown', e => {
-  const vw = e.target.closest && e.target.closest('.vw');
+  const vw = e.target.closest && e.target.closest('.vw, .dw');
   if (vw && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); vw.click(); return; }
   if (!sheetClosed() || !$('#dlg').hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); go(cur + 1); }
